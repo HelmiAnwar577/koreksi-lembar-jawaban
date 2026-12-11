@@ -73,6 +73,8 @@ window.KunciParser = (function () {
         const no = parseInt(m[1], 10);
         if (!no || no > 200) continue;
         const letters = [...new Set(m[2].replace(/dan/gi, ",").toUpperCase().match(/[A-E]/g))].sort();
+        // tanpa judul bagian: setelah ada jawaban ganda (mis. "36. A, B, E"), nomor sesudahnya ikut PG kompleks
+        if (letters.length > 1 && mode === "pg") mode = "pgk";
         pairs.push({ no, letters, mode });
         found = true;
       }

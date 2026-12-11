@@ -345,6 +345,8 @@ window.KunciParser = (function () {
         const no = parseInt(m[1], 10);
         if (!no || no > 200) continue;
         const letters = [...new Set(m[2].replace(/dan/gi, ",").toUpperCase().match(/[A-E]/g))].sort();
+        // tanpa judul bagian: setelah ada jawaban ganda (mis. "36. A, B, E"), nomor sesudahnya ikut PG kompleks
+        if (letters.length > 1 && mode === "pg") mode = "pgk";
         pairs.push({ no, letters, mode });
         found = true;
       }
@@ -888,9 +890,13 @@ window.KoreksiOMR = (function () {
 
   function renderMCGrid() {
     $("mcBody").style.display = mcKeys.length ? "block" : "none";
-    $("mcGrid").innerHTML = mcKeys.map((a, i) =>
+    const special = new Set([...complexKeys.map((c) => c.no), ...bsKeys.map((b) => b.no)]);
+    if (special.has(activeIdx + 1)) activeIdx = mcKeys.findIndex((_, i) => !special.has(i + 1));
+    if (activeIdx < 0) activeIdx = 0;
+    $("mcGrid").innerHTML = mcKeys.map((a, i) => special.has(i + 1) ? "" :
       `<div class="mc-cell${a ? " filled" : ""}${i === activeIdx ? " current" : ""}" data-i="${i}"><span class="num">${i + 1}</span><span class="ans">${a || "-"}</span></div>`).join("");
-    $("keypadInfo").textContent = `Soal nomor ${activeIdx + 1} / ${mcKeys.length} (terisi ${mcKeys.filter(Boolean).length})`;
+    const nPg = mcKeys.filter((_, i) => !special.has(i + 1)).length;
+    $("keypadInfo").textContent = `Soal nomor ${activeIdx + 1} (PG terisi ${mcKeys.filter((a, i) => a && !special.has(i + 1)).length} dari ${nPg})`;
   }
   function renderComplex() {
     $("complexList").innerHTML = complexKeys.length ? complexKeys.map((c, i) => `
@@ -959,7 +965,7 @@ window.KoreksiOMR = (function () {
       const n = applyKeys(KunciParser.parse(text));
       if (!n) { showToast("Tidak ada nomor + jawaban yang terbaca. Contoh format: 1. B 2. C"); return; }
       const kosong = mcKeys.filter((x) => !x).length;
-      msg.push(`Kunci terisi: ${mcKeys.length - kosong}/${mcKeys.length} PG, ${complexKeys.filter((c) => c.ans).length}/${complexKeys.length} kompleks, ${bsKeys.filter((b) => b.ans).length}/${bsKeys.length} B/S`);
+      msg.push(`Kunci terisi: ${mcKeys.length - kosong}/${mcKeys.length} PG, ${complexKeys.filter((c) => c.ans).length}/${complexKeys.length} kompleks, ${bsKeys.filter((b) => b.ans).length}/${bsKeys.length} B/S, ${essays.filter(Boolean).length} uraian`);
     }
     activeIdx = 0; $("mcCount").value = mcKeys.length;
     renderKeys(); saveConfig(true); refreshPendingScores();
@@ -998,7 +1004,8 @@ window.KoreksiOMR = (function () {
   $("keypad").onclick = (e) => {
     const b = e.target.closest(".key-btn"); if (!b || !mcKeys.length) return;
     mcKeys[activeIdx] = b.dataset.k;
-    if (b.dataset.k && activeIdx < mcKeys.length - 1) activeIdx++;
+    const special = new Set([...complexKeys.map((c) => c.no), ...bsKeys.map((b) => b.no)]);
+    if (b.dataset.k) { let j = activeIdx + 1; while (j < mcKeys.length && special.has(j + 1)) j++; if (j < mcKeys.length) activeIdx = j; }
     renderMCGrid(); saveConfig(true); refreshPendingScores();
   };
   $("btnAddComplex").onclick = () => {
