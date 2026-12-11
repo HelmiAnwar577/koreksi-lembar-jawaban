@@ -172,6 +172,19 @@ Uraian
       <p class="hint">Kunci uraian hanya sebagai contekan saat Bapak/Ibu memberi skor 0–100 di halaman Scan.</p>
     </div>
 
+    <div class="card">
+      <div class="card-title"><span>5. AI untuk uraian (opsional)</span><span id="aiState" class="tag"></span></div>
+      <label>API key Gemini (disimpan di HP ini saja)</label>
+      <input type="text" id="aiKey" placeholder="tempel API key dari aistudio.google.com" autocomplete="off" style="-webkit-text-security:disc" />
+      <div class="row" style="margin-top:8px">
+        <div class="field"><label>Model</label><input type="text" id="aiModel" value="gemini-3.5-flash-lite" /></div>
+        <div class="field"><label>Lembar per permintaan</label><input type="number" id="aiBatch" min="1" max="8" value="5" /></div>
+      </div>
+      <label style="display:flex;gap:8px;align-items:center;margin-top:10px;font-size:13px;color:var(--ink)"><input type="checkbox" id="aiAuto" checked style="width:auto"> Jalankan AI otomatis setelah scan</label>
+      <button class="btn btn-outline" id="btnAiTest" style="margin-top:8px">Tes API key</button>
+      <p class="hint">AI hanya membaca nama, PG kompleks yang ditulis di kolom essay, dan menilai uraian. PG tetap dibaca di HP. Skor AI tetap bisa Bapak/Ibu ubah. Kalau kuota habis, lembar menunggu di antrean dan bisa dilanjutkan nanti.</p>
+    </div>
+
     <button class="btn btn-primary" id="btnSaveKeys">Simpan semua kunci</button>
   </section>
 
@@ -194,6 +207,7 @@ Uraian
         <button class="btn btn-primary" id="btnCam" style="margin-bottom:8px;padding:14px;font-size:16px;">📷 Foto lembar (kamera)</button>
         <button class="btn btn-outline" id="btnGal">🖼️ Pilih banyak foto dari galeri</button>
         <div class="progress" id="progress"></div>
+        <button class="btn btn-dark" id="btnAiRun" style="margin-top:8px;display:none"></button>
         <p class="hint">Tips: foto dari atas, seluruh tabel jawaban &amp; bagian essay masuk, cahaya terang, lembar tidak terbalik.</p>
       </div>
       <div class="card">
@@ -1197,7 +1211,7 @@ window.KoreksiOMR = (function () {
           item = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), ts: Date.now(), file: f.name || "foto",
             kelas: $("scanClass").value.trim().toUpperCase(), date: $("scanDate").value.trim() || todayStr(),
             name: "", answers, doubts, essayScores: essays.map(() => null),
-            tableUrl: r.debugUrl, nameUrl: r.nameUrl, essayUrl: r.essayUrl };
+            tableUrl: r.debugUrl, nameUrl: r.nameUrl, essayUrl: r.essayUrl, ai: AI.enabled() && (r.essayUrl || r.nameUrl) ? "antre" : "" };
         } catch (err) {
           item = { id: "e" + Date.now() + Math.random(), error: true, file: f.name || "foto", msg: err.message || String(err), ts: Date.now() };
         }
@@ -1209,6 +1223,7 @@ window.KoreksiOMR = (function () {
           pr.textContent = `Selesai: ${done} foto diproses. Ketuk tiap lembar untuk cek & isi nama/uraian.`;
           $("statusBadge").textContent = "Offline siap";
           queued = 0; done = 0;
+          if (AI.enabled() && ls.get("kc_ai", {}).auto !== false) AI.run();
         }
       });
     }
@@ -1234,11 +1249,12 @@ window.KoreksiOMR = (function () {
         ${p.nameUrl ? `<img src="${p.nameUrl}" alt="">` : ""}
         <div class="meta"><b>${p.name ? esc(p.name) : '<span style="color:var(--red)">Nama belum diisi</span>'}</b>
           ${s.doubts ? `<span class="tag warn">${s.doubts} perlu cek</span>` : `<span class="tag ok">PG ${s.correctCount}/${mcKeys.filter(Boolean).length}</span>`}
-          ${essays.length && !s.esDone ? `<span class="tag no">uraian belum</span>` : ""}</div>
+          ${essays.length && !s.esDone ? `<span class="tag no">uraian belum</span>` : ""}
+          ${p.ai === "antre" ? `<span class="tag warn">antre AI</span>` : p.ai === "ok" ? `<span class="tag ok">AI ✓</span>` : p.ai === "proses" ? `<span class="tag warn">AI…</span>` : ""}</div>
         <div class="score">${s.final}</div></div>`;
     }).join("") : `<div class="hint">Belum ada. Foto atau pilih banyak foto sekaligus di atas.</div>`;
   }
-  function refreshPendingScores() { renderPending(); if (current) renderDetail(); }
+  function refreshPendingScores() { renderPending(); if (current) renderDetail(); AI.button(); }
 
   $("pendingList").onclick = (e) => {
     const rm = e.target.dataset.rm;
@@ -1288,6 +1304,7 @@ window.KoreksiOMR = (function () {
         <input type="number" min="0" max="100" data-es="${i}" value="${v ?? ""}" style="width:84px;text-align:center;font-weight:700" placeholder="0-100"></div>
         ${essayQs[i] ? `<div class="keyref">${esc(essayQs[i])}</div>` : ""}
         ${k ? `<div class="keyref"><b>Kunci:</b> ${esc(k)}</div>` : ""}
+        ${current.aiEssay && current.aiEssay[i] ? `<div class="keyref" style="color:#1d4ed8"><b>AI membaca:</b> ${esc(current.aiEssay[i].t || "-")}<br><i>${esc(current.aiEssay[i].why || "")}</i></div>` : ""}
         <div class="quick">${[0, 25, 50, 75, 100].map((q) => `<button data-esq="${i}" data-v="${q}" class="${+v === q && v !== null && v !== "" ? "on" : ""}">${q}</button>`).join("")}</div></div>`;
     }).join("");
   }
@@ -1376,6 +1393,169 @@ window.KoreksiOMR = (function () {
     renderPending(); showToast(`${ok.length} lembar tersimpan ke rekap`);
   };
 
+  // ---------- AI (opsional, 1 API key, beberapa lembar per permintaan) ----------
+  const AI = (() => {
+    let running = false;
+    const cfg = () => ls.get("kc_ai", {});
+    const enabled = () => !!(cfg().key || "").trim();
+    function loadUI() {
+      const c = cfg();
+      $("aiKey").value = c.key || ""; $("aiModel").value = c.model || "gemini-3.5-flash-lite";
+      $("aiBatch").value = c.batch || 5; $("aiAuto").checked = c.auto !== false;
+      state();
+    }
+    function saveUI() {
+      ls.set("kc_ai", { key: $("aiKey").value.trim(), model: $("aiModel").value.trim() || "gemini-3.5-flash-lite", batch: Math.min(8, Math.max(1, +$("aiBatch").value || 5)), auto: $("aiAuto").checked });
+      state(); button();
+    }
+    function state() { const el = $("aiState"); el.textContent = enabled() ? "aktif" : "mati"; el.className = "tag " + (enabled() ? "ok" : ""); }
+    function button() {
+      const q = pending.filter((p) => !p.error && (p.essayUrl || p.nameUrl) && (p.ai === "antre" || p.ai === "gagal")).length;
+      const b = $("btnAiRun");
+      if (!enabled()) { b.style.display = "none"; return; }
+      const fresh = pending.filter((p) => !p.error && (p.essayUrl || p.nameUrl) && !p.ai).length;
+      b.style.display = q || fresh ? "block" : "none";
+      b.disabled = running;
+      b.textContent = running ? "🤖 AI sedang menilai…" : q ? `🤖 Lanjutkan AI (${q} lembar antre)` : `🤖 Nilai uraian dengan AI (${fresh} lembar)`;
+    }
+    function shrink(url, maxW) {
+      return new Promise((res) => {
+        if (!url) return res(null);
+        const im = new Image();
+        im.onload = () => {
+          const sc = Math.min(1, maxW / im.width);
+          const c = document.createElement("canvas"); c.width = Math.round(im.width * sc); c.height = Math.round(im.height * sc);
+          c.getContext("2d").drawImage(im, 0, 0, c.width, c.height);
+          res(c.toDataURL("image/jpeg", 0.7).split(",")[1]);
+        };
+        im.onerror = () => res(null); im.src = url;
+      });
+    }
+    async function call(body) {
+      const c = cfg();
+      const models = [...new Set([c.model || "gemini-3.5-flash-lite", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"])];
+      let last = "";
+      for (const m of models) {
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent`, {
+            method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": c.key }, body: JSON.stringify(body),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (res.ok) return data;
+          last = data.error?.message || "HTTP " + res.status;
+          if (res.status === 429) { const e = new Error("LIMIT"); e.detail = last; throw e; }
+          if (res.status === 503 || res.status === 500) { await new Promise((r) => setTimeout(r, 2500)); continue; }
+          if (res.status === 400 || res.status === 403) { const e = new Error(last); e.fatal = true; throw e; }
+          break; // 404 model tidak ada -> coba model berikutnya
+        }
+      }
+      throw new Error(last || "Gagal menghubungi Gemini");
+    }
+    function prompt(n) {
+      const cx = complexKeys.map((c) => c.no);
+      return `Kamu membantu guru mengoreksi ${n} lembar jawaban siswa (tulisan tangan, bisa Hangeul 한글, romanisasi, atau Indonesia).
+Untuk setiap LEMBAR ada 2 gambar: (1) area NAMA/KELAS, (2) area ESSAY/URAIAN.
+Tugas per lembar:
+- Baca nama siswa dan kelas dari gambar (1). Jika tidak terbaca isi "".
+${cx.length ? `- Jika di area essay siswa menulis jawaban PG kompleks nomor ${cx.join(", ")} (contoh "36. B, C"), baca hurufnya. Jika tidak ada, kosongkan.` : ""}
+- Untuk tiap soal uraian di bawah, transkripsikan jawaban siswa apa adanya lalu beri skor 0-100 berdasarkan ketepatan dibanding kunci/pedoman. Jawaban kosong = 0. Toleransi kecil untuk ejaan romanisasi. Alasan maksimal 15 kata, bahasa Indonesia.
+SOAL URAIAN:
+${essays.map((k, i) => `Soal ${i + 1}: ${(essayQs[i] || "").replace(/\n/g, " ")}${k ? `\n  Kunci/pedoman: ${k.replace(/\n/g, " ")}` : ""}`).join("\n")}
+Jawab hanya JSON sesuai skema, urutan lembar sama seperti gambar.`;
+    }
+    const schema = {
+      type: "OBJECT", properties: { lembar: { type: "ARRAY", items: { type: "OBJECT", properties: {
+        no: { type: "INTEGER" }, nama: { type: "STRING" }, kelas: { type: "STRING" },
+        pgk: { type: "ARRAY", items: { type: "OBJECT", properties: { no: { type: "INTEGER" }, jawaban: { type: "STRING" } }, required: ["no", "jawaban"] } },
+        uraian: { type: "ARRAY", items: { type: "OBJECT", properties: { no: { type: "INTEGER" }, transkrip: { type: "STRING" }, skor: { type: "INTEGER" }, alasan: { type: "STRING" } }, required: ["no", "transkrip", "skor", "alasan"] } },
+      }, required: ["no", "nama", "uraian"] } } }, required: ["lembar"],
+    };
+    function matchRoster(name) {
+      const list = $("roster").value.split("\n").map((n) => n.replace(/^\s*\d+[.)\t ]+/, "").trim()).filter(Boolean);
+      if (!list.length || !name) return name;
+      const norm = (x) => x.toLowerCase().replace(/[^a-z]/g, "");
+      const a = norm(name);
+      let best = null, bs = 0;
+      for (const n of list) {
+        const b = norm(n); let common = 0;
+        for (let i = 0; i < Math.min(a.length, b.length); i++) if (a[i] === b[i]) common++; else break;
+        const words = name.toLowerCase().split(/\s+/).filter((w) => w.length > 2 && n.toLowerCase().includes(w)).length;
+        const sc = common + words * 4;
+        if (sc > bs) { bs = sc; best = n; }
+      }
+      return bs >= 4 ? best : name;
+    }
+    async function run() {
+      if (running || !enabled()) return;
+      if (!essays.length && !complexKeys.length) { showToast("Belum ada soal uraian di halaman Kunci"); return; }
+      running = true; button();
+      const pr = $("progress"); pr.style.display = "block";
+      const todo = pending.filter((p) => !p.error && p.ai !== "ok" && (p.essayUrl || p.nameUrl));
+      const size = cfg().batch || 5;
+      let doneN = 0, stopMsg = "";
+      for (let i = 0; i < todo.length; i += size) {
+        const group = todo.slice(i, i + size);
+        group.forEach((g) => (g.ai = "proses")); renderPending();
+        pr.textContent = `🤖 AI menilai lembar ${i + 1}–${i + group.length} dari ${todo.length}…`;
+        try {
+          const parts = [{ text: prompt(group.length) }];
+          for (let k = 0; k < group.length; k++) {
+            parts.push({ text: `LEMBAR ${k + 1}` });
+            const n = await shrink(group[k].nameUrl, 700), e = await shrink(group[k].essayUrl, 1100);
+            if (n) parts.push({ inline_data: { mime_type: "image/jpeg", data: n } });
+            if (e) parts.push({ inline_data: { mime_type: "image/jpeg", data: e } });
+          }
+          const data = await call({ contents: [{ parts }], generationConfig: { temperature: 0, responseMimeType: "application/json", responseSchema: schema } });
+          const txt = data.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("") || "{}";
+          const out = (JSON.parse(txt).lembar || []);
+          group.forEach((g, k) => {
+            const r = out.find((x) => +x.no === k + 1) || out[k];
+            if (!r) { g.ai = "gagal"; return; }
+            if (!g.name && r.nama) g.name = matchRoster(r.nama.trim());
+            for (const c of r.pgk || []) {
+              const no = +c.no, letters = [...new Set(String(c.jawaban || "").toUpperCase().match(/[A-E]/g) || [])].map((l) => L.indexOf(l)).sort();
+              if (complexKeys.some((x) => x.no === no) && letters.length && !(g.answers[no] || []).length) { g.answers[no] = letters; if (!g.doubts.includes(no)) g.doubts.push(no); }
+            }
+            g.aiEssay = g.aiEssay || [];
+            for (const u of r.uraian || []) {
+              const idx = +u.no - 1; if (idx < 0 || idx >= essays.length) continue;
+              g.aiEssay[idx] = { t: u.transkrip, why: u.alasan };
+              if (g.essayScores[idx] == null) g.essayScores[idx] = Math.max(0, Math.min(100, Math.round(+u.skor || 0)));
+            }
+            g.ai = "ok";
+          });
+          doneN += group.length;
+        } catch (err) {
+          group.forEach((g) => (g.ai = "antre"));
+          stopMsg = err.message === "LIMIT" ? "Kuota AI habis untuk sementara. Lembar tetap di antrean, ketuk Lanjutkan nanti (atau besok)." : "AI gagal: " + err.message;
+        }
+        for (const g of group) await DB.put(g);
+        renderPending();
+        if (current && group.includes(current)) renderDetail();
+        if (stopMsg) break;
+        if (i + size < todo.length) await new Promise((r) => setTimeout(r, 6000)); // jaga batas per menit
+      }
+      running = false; button();
+      pr.textContent = stopMsg || `🤖 AI selesai menilai ${doneN} lembar. Cek skor uraian sebelum disimpan.`;
+      showToast(stopMsg || "AI selesai");
+    }
+    async function test() {
+      saveUI();
+      if (!enabled()) return showToast("Isi API key dulu");
+      showToast("Mengetes…");
+      try { await call({ contents: [{ parts: [{ text: "Balas: OK" }] }] }); showToast("API key berfungsi ✓"); }
+      catch (e) { showToast(e.message === "LIMIT" ? "Key benar, tapi kuota sedang habis" : "Gagal: " + e.message); }
+    }
+    return { enabled, loadUI, saveUI, run, button, test };
+  })();
+  ["aiKey", "aiModel", "aiBatch"].forEach((id) => ($(id).onchange = AI.saveUI));
+  $("aiAuto").onchange = AI.saveUI;
+  $("btnAiTest").onclick = AI.test;
+  $("btnAiRun").onclick = () => {
+    pending.filter((p) => !p.error && (p.essayUrl || p.nameUrl) && !p.ai).forEach((p) => (p.ai = "antre"));
+    AI.run();
+  };
+
   // ---------- REKAP ----------
   function populateFilters() {
     const cs = $("filterClass"), ds = $("filterDate"), pc = cs.value, pd = ds.value;
@@ -1436,8 +1616,8 @@ window.KoreksiOMR = (function () {
   // ---------- MULAI ----------
   loadConfig();
   rekapList = ls.get("kc_rekap_v3", []);
-  renderKeys(); loadRoster();
-  DB.all().then((all) => { pending = (all || []).sort((a, b) => a.ts - b.ts); renderPending(); });
+  renderKeys(); loadRoster(); AI.loadUI();
+  DB.all().then((all) => { pending = (all || []).sort((a, b) => a.ts - b.ts); pending.forEach((p) => { if (p.ai === "proses") p.ai = "antre"; }); renderPending(); AI.button(); });
   if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
 }
 </script>
