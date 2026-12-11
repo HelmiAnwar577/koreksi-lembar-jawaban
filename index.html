@@ -478,6 +478,11 @@ window.KunciParser = (function () {
 window.KoreksiOMR = (function () {
   const LETTERS = ["A", "B", "C", "D", "E"];
   const GRID_MIN = 0.05;
+  let HRUN = 0.8, VRUN = 1.0, CEND = 16, CLAM = 0.02, LK = 0.8;
+  if (window.__OPT && window.__OPT.lk) LK = window.__OPT.lk;
+  if (window.__OPT && window.__OPT.cend) CEND = window.__OPT.cend;
+  if (window.__OPT && window.__OPT.clam != null) CLAM = window.__OPT.clam;
+  if (window.__RUN) [HRUN, VRUN] = window.__RUN; else [HRUN, VRUN] = [0.8, 1.0];
 
   function toCanvas(img, maxSide) {
     const sc = Math.min(1, maxSide / Math.max(img.width, img.height));
@@ -677,7 +682,152 @@ window.KoreksiOMR = (function () {
     return lines;
   }
 
-  function analyzeBlock(gray, w, h, comp, rowsGuess) {
+  // ---------- v2: tahan kertas melengkung ----------
+  // gambar lurus dengan margin di sekeliling (supaya pojok yang meleset tetap tertangkap)
+  function warpExt(g, w, h, quad, W, H, mx, my) {
+    const Hm = homography([[0, 0], [W, 0], [W, H], [0, H]], quad);
+    if (!Hm) return null;
+    const We = W + 2 * mx, He = H + 2 * my;
+    const out = new Float32Array(We * He);
+    for (let v = 0; v < He; v++) for (let u = 0; u < We; u++) {
+      const [x, y] = mapH(Hm, u - mx + 0.5, v - my + 0.5);
+      const x0 = Math.floor(x - 0.5), y0 = Math.floor(y - 0.5);
+      if (x0 < 0 || y0 < 0 || x0 >= w - 1 || y0 >= h - 1) { out[v * We + u] = 255; continue; }
+      const fx = x - 0.5 - x0, fy = y - 0.5 - y0, i = y0 * w + x0;
+      out[v * We + u] = (g[i] * (1 - fx) + g[i + 1] * fx) * (1 - fy) + (g[i + w] * (1 - fx) + g[i + w + 1] * fx) * fy;
+    }
+    return { img: out, H: Hm, We, He };
+  }
+  // hanya garis panjang (garis tabel), huruf & tanda X yang miring hilang
+  function runMask(bin, W, H, horiz, minRun) {
+    const m = new Uint8Array(W * H);
+    if (horiz) {
+      for (let y = 0; y < H; y++) { let s = -1; for (let x = 0; x <= W; x++) { const on = x < W && bin[y * W + x]; if (on && s < 0) s = x; if (!on && s >= 0) { if (x - s >= minRun) for (let k = s; k < x; k++) m[y * W + k] = 1; s = -1; } } }
+    } else {
+      for (let x = 0; x < W; x++) { let s = -1; for (let y = 0; y <= H; y++) { const on = y < H && bin[y * W + x]; if (on && s < 0) s = y; if (!on && s >= 0) { if (y - s >= minRun) for (let k = s; k < y; k++) m[k * W + x] = 1; s = -1; } } }
+    }
+    return m;
+  }
+  // pilih n+1 garis (posisi naik) dengan jarak dalam [gMin,gMax], garis awal di [a0,a1], akhir di [b0,b1]
+  function dpLines(proj, n, a0, a1, b0, b1, gMin, gMax, g0, lam) {
+    const L = proj.length, NEG = -1e9;
+    a0 = Math.max(0, a0); a1 = Math.min(L - 1, a1); b0 = Math.max(0, b0); b1 = Math.min(L - 1, b1);
+    let prev = new Float64Array(L).fill(NEG);
+    const back = [];
+    for (let p = a0; p <= a1; p++) prev[p] = proj[p];
+    for (let k = 1; k <= n; k++) {
+      const cur = new Float64Array(L).fill(NEG), bk = new Int32Array(L).fill(-1);
+      for (let p = 0; p < L; p++) {
+        if (k === n && (p < b0 || p > b1)) continue;
+        let best = NEG, bi = -1;
+        for (let d = gMin; d <= gMax; d++) {
+          const q = p - d; if (q < 0) break;
+          if (prev[q] <= NEG / 2) continue;
+          const v = prev[q] - lam * Math.abs(d - g0);
+          if (v > best) { best = v; bi = q; }
+        }
+        if (bi >= 0) { cur[p] = best + proj[p]; bk[p] = bi; }
+      }
+      back.push(bk); prev = cur;
+    }
+    let end = -1, bv = NEG;
+    for (let p = b0; p <= b1; p++) if (prev[p] > bv) { bv = prev[p]; end = p; }
+    if (end < 0) return null;
+    const lines = [end];
+    for (let k = n - 1; k >= 0; k--) lines.unshift(back[k][lines[0]]);
+    return { lines, score: bv / (n + 1) };
+  }
+  const smooth = (a) => { const o = new Float32Array(a.length); for (let i = 0; i < a.length; i++) o[i] = (a[i - 1] || 0) * 0.25 + a[i] * 0.5 + (a[i + 1] || 0) * 0.25; return o; };
+
+  function analyzeBlockV2(gray, w, h, comp, rowsGuess) {
+    const a = analyzeBlockV2k(gray, w, h, comp, rowsGuess, LK);
+    // garis tabel samar (foto buram): ulangi dengan binerisasi garis yang lebih peka
+    if (a && a.lineScore >= 0.45) return a;
+    const b = analyzeBlockV2k(gray, w, h, comp, rowsGuess, 0.9);
+    return b || a;
+  }
+  function analyzeBlockV2k(gray, w, h, comp, rowsGuess, LK) {
+    const quad = corners(comp, w);
+    const topW = Math.hypot(quad[1][0] - quad[0][0], quad[1][1] - quad[0][1]);
+    const leftH = Math.hypot(quad[3][0] - quad[0][0], quad[3][1] - quad[0][1]);
+    if (topW < 40 || leftH < 40) return null;
+    const rows = rowsGuess || (leftH / topW > 1.25 ? 20 : 10);
+    const CW = 36, RH = 30;
+    const W = CW * 6 + 8, H = RH * rows;
+    const mx = 10, my = Math.round(RH * 0.9);
+    const wp = warpExt(gray, w, h, quad, W, H, mx, my);
+    if (!wp) return null;
+    const { img: im, We, He } = wp;
+    const bin = binarize(im, We, He, 14, 0.8);
+    const lbin = LK === 0.8 ? bin : binarize(im, We, He, 14, LK); // lebih peka untuk garis tipis/buram
+    const hm = runMask(lbin, We, He, true, Math.round(CW * HRUN));
+    const vm = runMask(lbin, We, He, false, Math.round(RH * VRUN));
+    // kolom: per pita horizontal (4 pita), garis paling kanan dekat tepi kanan tabel
+    const NB = rows >= 20 ? 4 : 2;
+    const bands = [];
+    for (let bi = 0; bi < NB; bi++) {
+      const ya = my + Math.round((H * bi) / NB), yb = my + Math.round((H * (bi + 1)) / NB);
+      const vp = new Float32Array(We);
+      for (let x = 0; x < We; x++) { let s = 0; for (let y = ya; y < yb; y++) s += vm[y * We + x]; vp[x] = s / (yb - ya); }
+      const r = dpLines(smooth(vp), 5, 0, We - 1, mx + W - CEND, mx + W + 9, 24, 50, CW, CLAM);
+      if (!r) return null;
+      bands.push({ yc: (ya + yb) / 2, xs: r.lines, score: r.score });
+    }
+    const colAt = (y, k) => {
+      if (y <= bands[0].yc) return bands[0].xs[k];
+      for (let i = 0; i < NB - 1; i++) if (y <= bands[i + 1].yc) { const t = (y - bands[i].yc) / (bands[i + 1].yc - bands[i].yc); return bands[i].xs[k] * (1 - t) + bands[i + 1].xs[k] * t; }
+      return bands[NB - 1].xs[k];
+    };
+    // baris: per kolom huruf, cari n+1 garis horizontal
+    const strips = [];
+    for (let k = 0; k < 5; k++) {
+      const hp = new Float32Array(He);
+      for (let y = 0; y < He; y++) {
+        const xa = Math.round(colAt(y, k)) + 3, xb = Math.round(colAt(y, k + 1)) - 3;
+        let s = 0; for (let x = xa; x < xb; x++) s += hm[y * We + x];
+        hp[y] = xb > xa ? s / (xb - xa) : 0;
+      }
+      const r = dpLines(smooth(hp), rows, my - RH * 0.8, my + RH * 0.7, my + H - RH * 0.8, my + H + RH * 0.8, Math.round(RH * 0.6), Math.round(RH * 1.45), RH, 0.004);
+      if (!r) return null;
+      strips.push(r);
+    }
+    if (window.__OMR_DEBUG) console.log("lineScore", LK, strips.map((s) => s.score.toFixed(2)).join(","), bands.map((b) => b.score.toFixed(2)).join(","));
+    // seberapa "tabel": garis harus jauh lebih gelap dari tengah kotak
+    let on = 0, off = 0, cnt = 0;
+    const cells = [];
+    for (let r = 0; r < rows; r++) {
+      const row = [];
+      for (let k = 0; k < 5; k++) {
+        const ya = strips[k].lines[r], yb = strips[k].lines[r + 1], yc = (ya + yb) / 2;
+        const xa = colAt(yc, k), xb = colAt(yc, k + 1);
+        const cw = xb - xa, rh = yb - ya;
+        const sx0 = Math.round(xa + cw * 0.16), sx1 = Math.round(xb - cw * 0.16);
+        const sy0 = Math.round(ya + rh * 0.16), sy1 = Math.round(yb - rh * 0.16);
+        let ink = 0, n = 0;
+        for (let y = sy0; y < sy1; y++) for (let x = sx0; x < sx1; x++) { n++; ink += bin[y * We + x]; }
+        // kontras garis (atas kotak) vs tengah kotak, pada gambar biner
+        let lo = 0, mid = 0, m = 0;
+        for (let x = Math.round(xa + 3); x < xb - 3; x++) { lo += bin[ya * We + x]; mid += bin[Math.round(yc) * We + x]; m++; }
+        if (m) { on += lo / m; off += mid / m; cnt++; }
+        row.push({ ink: n ? ink / n : 0, box: [xa - mx, ya - my, xb - mx, yb - my] });
+      }
+      cells.push(row);
+    }
+    const gridScore = cnt ? (on - off) / cnt : 0;
+    if (window.__OMR_DEBUG) {
+      const c = document.createElement("canvas"); c.width = We; c.height = He;
+      const id = c.getContext("2d").createImageData(We, He);
+      for (let i = 0; i < We * He; i++) { const v = bin[i] ? 0 : 255; id.data[i * 4] = id.data[i * 4 + 1] = id.data[i * 4 + 2] = v; id.data[i * 4 + 3] = 255; }
+      const dot = (x, y, r, g, b) => { x = Math.round(x); y = Math.round(y); if (x < 0 || y < 0 || x >= We || y >= He) return; const j = (y * We + x) * 4; id.data[j] = r; id.data[j + 1] = g; id.data[j + 2] = b; };
+      for (let k = 0; k < 5; k++) for (const y of strips[k].lines) for (let x = colAt(y, k); x < colAt(y, k + 1); x++) dot(x, y, 255, 0, 0);
+      for (let y = my; y < my + H; y++) for (let k = 0; k <= 5; k++) dot(colAt(y, k), y, 0, 0, 255);
+      c.getContext("2d").putImageData(id, 0, 0);
+      (window.__WARPS = window.__WARPS || []).push(c.toDataURL());
+    }
+    return { quad, rows, W, H, Hm: wp.H, cells, gridScore, comp, v2: true, lineScore: strips.reduce((t, s) => t + s.score, 0) / strips.length };
+  }
+
+  function analyzeBlockV1(gray, w, h, comp, rowsGuess) {
     const quad = corners(comp, w);
     const topW = Math.hypot(quad[1][0] - quad[0][0], quad[1][1] - quad[0][1]);
     const leftH = Math.hypot(quad[3][0] - quad[0][0], quad[3][1] - quad[0][1]);
@@ -694,7 +844,7 @@ window.KoreksiOMR = (function () {
     const hp = new Float32Array(H), vp = new Float32Array(W);
     for (let y = 0; y < H; y++) { let s = 0; for (let x = 0; x < W; x++) s += bin[y * W + x]; hp[y] = s / W; }
     for (let x = 0; x < W; x++) { let s = 0; for (let y = 0; y < H; y++) s += bin[y * W + x]; vp[x] = s / H; }
-    const hl = fitLines(hp, H, rows);
+    const hl = fitLines(hp, H, rows); if (window.__OMR_DEBUG) console.log("hl", JSON.stringify(hl));
     // kolom: 1 kolom nomor (lebih lebar) + 5 kolom huruf. cari 5 kolom huruf dari kanan.
     const vl5 = fitLinesRight(vp, W);
     // seberapa "tabel" blok ini: garis harus jauh lebih gelap dari tengah kotak
@@ -767,7 +917,9 @@ window.KoreksiOMR = (function () {
     const w = cv.width, h = cv.height;
     const ctx = cv.getContext("2d");
     const gray = grayOf(ctx, w, h);
-    const bin = binarize(gray, w, h, Math.round(Math.max(w, h) / 60), 0.82);
+    const need = total <= 20 ? 1 : total <= 40 ? 2 : 3;
+    const findBlocks = (kb) => {
+    const bin = binarize(gray, w, h, Math.round(Math.max(w, h) / 60), kb);
     const comps = bigComponents(bin, w, h, w * 0.14, h * 0.07)
       .filter((c) => {
         const bw = c.x1 - c.x0, bh = c.y1 - c.y0;
@@ -776,7 +928,7 @@ window.KoreksiOMR = (function () {
       })
       .sort((a, b) => b.n - a.n)
       .slice(0, 8);
-    let blocks = comps.map((c) => analyzeBlock(gray, w, h, c, null));
+    let blocks = comps.map((c) => (opts.v1 ? analyzeBlockV1 : analyzeBlockV2)(gray, w, h, c, null));
     if (window.__OMR_DEBUG) console.log("blocks", JSON.stringify(comps.map((c) => [c.x0, c.y0, c.x1, c.y1])), blocks.map((b) => b ? b.gridScore.toFixed(2) + "/" + b.rows : "x").join(","));
     blocks = blocks.filter((b) => b && b.gridScore > GRID_MIN);
     // blok tabel sejajar: ambil yang tingginya mirip dengan blok terbaik, maksimal 3, urut kiri ke kanan
@@ -787,13 +939,22 @@ window.KoreksiOMR = (function () {
       blocks = blocks.filter((b) => Math.abs(cellH(b) / cellH(ref) - 1) < 0.35 && Math.abs(b.comp.y0 - ref.comp.y0) < (ref.comp.y1 - ref.comp.y0) * 0.5);
     }
     blocks = blocks.slice(0, 3).sort((a, b) => a.comp.x0 - b.comp.x0);
-    if (blocks.length === 0) return { success: false, error: "Tabel jawaban tidak ditemukan. Foto ulang dengan seluruh tabel terlihat jelas." };
+    if (blocks.length === 0) return { error: "Tabel jawaban tidak ditemukan. Foto ulang dengan seluruh tabel terlihat jelas." };
     // pastikan blok yang dibutuhkan terbaca semua (1–20, 21–40, 41–50), supaya nomor tidak bergeser
-    const need = total <= 20 ? 1 : total <= 40 ? 2 : 3;
     const big = blocks.filter((b) => b.rows === 20).length;
     if (big < Math.min(need, 2) || (need === 3 && blocks.length < 3) || (blocks[0].rows !== 20)) {
-      return { success: false, error: `Baru ${blocks.length} dari ${need} kolom tabel yang terbaca.` };
+      return { error: `Baru ${blocks.length} dari ${need} kolom tabel yang terbaca.` };
     }
+      return { blocks };
+    };
+    let blocks = null, firstErr = null;
+    // foto buram/terang: ulangi dengan ambang yang lebih peka
+    for (const kb of [0.82, 0.9, 0.95]) {
+      const r = findBlocks(kb);
+      if (r.blocks) { blocks = r.blocks; break; }
+      firstErr = firstErr || r.error;
+    }
+    if (!blocks) return { success: false, error: firstErr };
     // penomoran: urut kiri ke kanan, tiap blok melanjutkan nomor blok sebelumnya
     let start = 1;
     blocks.forEach((b) => { b.start = start; start += b.rows; });
