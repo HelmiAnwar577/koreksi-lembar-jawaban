@@ -1,6 +1,7 @@
-# Koreksi Lembar Jawaban
+# KoreksiCepat (offline)
 
-Aplikasi web (PWA) gratis untuk scan dan koreksi otomatis lembar jawaban: PG biasa, PG kompleks, Benar/Salah, dan uraian (dinilai guru dengan bantuan potongan foto). Semua pemrosesan foto berjalan di HP, data siswa tidak dikirim ke server.
+Koreksi lembar jawaban tanpa AI dan tanpa internet: 1) Kunci (tempel teks / PDF / Word), 2) Scan banyak foto sekaligus, 3) Rekap + Excel.
+Membaca tabel PG lama (A–E, jawaban disilang X). Uraian dinilai guru sambil melihat potongan foto.
 
-- Buka link GitHub Pages di Safari/Chrome HP, lalu "Tambahkan ke Layar Utama".
-- Kode sumber ada di `src/`; jalankan `node tools/build.mjs` untuk membuat ulang `dist/` (file di root repo ini adalah hasil build).
+- Kode sumber: `src/` → `node build.mjs` membuat `dist/` (salin isinya ke root).
+- Versi lama dengan lembar jawaban khusus ada di `lembar-baru/`.
