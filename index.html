@@ -1675,7 +1675,9 @@ Jawab hanya JSON sesuai skema, urutan lembar sama seperti gambar.`;
             if (!g.name && r.nama) g.name = matchRoster(r.nama.trim());
             for (const c of r.pgk || []) {
               const no = +c.no, letters = [...new Set(String(c.jawaban || "").toUpperCase().match(/[A-E]/g) || [])].map((l) => L.indexOf(l)).sort();
-              if (complexKeys.some((x) => x.no === no) && letters.length && !(g.answers[no] || []).length) { g.answers[no] = letters; if (!g.doubts.includes(no)) g.doubts.push(no); }
+              const cur = g.answers[no] || [];
+              // jawaban tertulis di area essay dipakai bila lebih lengkap dari silangan tabel; ditandai kuning untuk dicek
+              if (complexKeys.some((x) => x.no === no) && letters.length && (letters.length > cur.length || !cur.length) && letters.join() !== cur.join()) { g.answers[no] = letters; if (!g.doubts.includes(no)) g.doubts.push(no); }
             }
             g.aiEssay = g.aiEssay || [];
             for (const u of r.uraian || []) {
