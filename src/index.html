@@ -85,6 +85,9 @@
     nav button { flex: 1; border: none; background: none; padding: 13px 6px; font-size: 13px; font-weight: 700; color: var(--muted); cursor: pointer; }
     nav button.active { color: var(--green); border-top: 2.5px solid var(--green); }
     .toast { position: fixed; top: 64px; left: 50%; transform: translateX(-50%); background: var(--ink); color: #FFF; padding: 10px 18px; border-radius: 99px; font-size: 13px; font-weight: 600; display: none; z-index: 100; max-width: 90%; text-align: center; }
+    .wgrid { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 8px; }
+    .bsbtn { flex: 1; padding: 9px 0; border-radius: 8px; border: 1px solid var(--line); background: #fff; font-weight: 700; }
+    .bsbtn.on { background: var(--ink); color: #fff; border-color: var(--ink); }
     .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 10px; }
     .stats div { background: var(--bg); border-radius: 8px; padding: 8px; text-align: center; font-size: 11px; color: var(--muted); }
     .stats b { display: block; font-size: 18px; color: var(--ink); }
@@ -116,16 +119,18 @@ Uraian
         <button class="btn btn-primary" id="btnParseKeys" style="flex:2">Isi kunci dari teks</button>
         <label class="btn btn-outline" style="flex:1;margin:0;font-size:14px;color:var(--ink)">📄 PDF / Word<input type="file" id="keyFile" accept=".pdf,.docx,.txt,application/pdf" hidden></label>
       </div>
-      <p class="hint">Dibaca langsung di HP, tanpa AI. Format bebas asal ada nomor dan huruf, misalnya "1. B" atau "1 B". Kalau ada yang terlewat, perbaiki di bawah.</p>
+      <p class="hint"><b>Langkah 1:</b> unggah file Word/PDF <b>soal</b>. Jumlah PG, PG kompleks, Benar/Salah, dan uraian terisi otomatis.<br><b>Langkah 2:</b> tempel kunci, misalnya "1. B 2. C … 36. A, C … 41. Benar", lalu ketuk <i>Isi kunci dari teks</i>. Semua dibaca di HP tanpa AI.</p>
     </div>
 
     <div class="card">
       <div class="card-title">Bobot nilai (total = <span id="weightTotal">100</span>%)</div>
-      <div class="row">
+      <div class="wgrid">
         <div class="field"><label>PG tunggal (%)</label><input type="number" id="weightMC" min="0" max="100" value="50" /></div>
         <div class="field"><label>PG kompleks (%)</label><input type="number" id="weightComplex" min="0" max="100" value="15" /></div>
+        <div class="field"><label>Benar/Salah (%)</label><input type="number" id="weightBS" min="0" max="100" value="0" /></div>
         <div class="field"><label>Uraian (%)</label><input type="number" id="weightEssay" min="0" max="100" value="35" /></div>
       </div>
+      <p class="hint">Bagian yang tidak ada soalnya otomatis diabaikan.</p>
     </div>
 
     <div class="card">
@@ -152,7 +157,17 @@ Uraian
     </div>
 
     <div class="card">
-      <div class="card-title"><span>3. Uraian / isian</span><button class="btn btn-outline btn-sm" id="btnAddEssay">+ Tambah</button></div>
+      <div class="card-title"><span>3. Benar / Salah</span><button class="btn btn-outline btn-sm" id="btnAddBS">+ Tambah</button></div>
+      <div id="bsList"></div>
+      <div class="row" style="margin-top:6px">
+        <div class="field"><label>Di tabel, BENAR disilang di</label><select id="bsTrue"><option value="0">A</option><option value="1">B</option><option value="2">C</option><option value="3">D</option><option value="4">E</option></select></div>
+        <div class="field"><label>SALAH disilang di</label><select id="bsFalse"><option value="0">A</option><option value="1">B</option><option value="2">C</option><option value="3">D</option><option value="4">E</option></select></div>
+      </div>
+      <p class="hint">Lembar jawab hanya punya kolom A–E, jadi sampaikan ke siswa: Benar = silang A, Salah = silang B (atau ubah di sini).</p>
+    </div>
+
+    <div class="card">
+      <div class="card-title"><span>4. Uraian / isian</span><button class="btn btn-outline btn-sm" id="btnAddEssay">+ Tambah</button></div>
       <div id="essayList"></div>
       <p class="hint">Kunci uraian hanya sebagai contekan saat Bapak/Ibu memberi skor 0–100 di halaman Scan.</p>
     </div>
@@ -212,6 +227,10 @@ Uraian
         <div class="card-title">PG kompleks · ketuk huruf untuk ubah</div>
         <div id="dComplex"></div>
       </div>
+      <div class="card" id="dBSCard">
+        <div class="card-title">Benar / Salah · ketuk untuk ubah</div>
+        <div id="dBS"></div>
+      </div>
       <div class="card" id="dEssayCard">
         <div class="card-title">Uraian · beri skor 0–100</div>
         <div class="shot-wrap"><img id="dEssayImg" class="shot" alt="essay" /></div>
@@ -259,7 +278,10 @@ Uraian
 
   let mcKeys = Array(35).fill("");
   let complexKeys = [];
-  let essays = [];
+  let bsKeys = [];     // [{no, ans:"B"|"S"|""}]
+  let essays = [];     // kunci/pedoman uraian
+  let essayQs = [];    // teks soal uraian (dari file soal)
+  let bsMap = { t: 0, f: 1 };
   let activeIdx = 0;
   let rekapList = [];
   let pending = [];   // hasil scan yang belum disimpan
@@ -310,23 +332,28 @@ Uraian
       mcKeys = saved.mcKeys || Array(35).fill("");
       complexKeys = saved.complexKeys || [];
       essays = saved.essays || [];
+      bsKeys = saved.bsKeys || [];
+      essayQs = saved.essayQs || [];
+      bsMap = saved.bsMap || { t: 0, f: 1 };
+      $("weightBS").value = saved.weightBS ?? 0;
       $("weightMC").value = saved.weightMC ?? 50;
       $("weightComplex").value = saved.weightComplex ?? 15;
       $("weightEssay").value = saved.weightEssay ?? 35;
     }
     $("mcCount").value = mcKeys.length;
+    $("bsTrue").value = bsMap.t; $("bsFalse").value = bsMap.f;
   }
   function weights() {
-    return { mc: +$("weightMC").value || 0, comp: +$("weightComplex").value || 0, es: +$("weightEssay").value || 0 };
+    return { mc: +$("weightMC").value || 0, comp: +$("weightComplex").value || 0, bs: +$("weightBS").value || 0, es: +$("weightEssay").value || 0 };
   }
   function updateWeightTotal() {
-    const w = weights(), t = w.mc + w.comp + w.es, el = $("weightTotal");
+    const w = weights(); const t = w.mc + w.comp + w.bs + w.es, el = $("weightTotal");
     el.textContent = t; el.style.color = t === 100 ? "var(--green)" : "var(--red)";
   }
   function saveConfig(silent) {
     complexKeys = complexKeys.map((c) => ({ no: Number(c.no), ans: normLetters(c.ans).join(", ") })).filter((c) => c.no > 0);
     const w = weights();
-    ls.set("kc_config_v2", { mcKeys, complexKeys, essays, weightMC: w.mc, weightComplex: w.comp, weightEssay: w.es });
+    ls.set("kc_config_v2", { mcKeys, complexKeys, bsKeys, essays, essayQs, bsMap, weightMC: w.mc, weightComplex: w.comp, weightBS: w.bs, weightEssay: w.es });
     if (!silent) showToast("Semua kunci tersimpan!");
   }
   const normLetters = (s) => [...new Set(String(s || "").toUpperCase().replace(/DAN/g, ",").match(/[A-E]/g) || [])].sort();
@@ -347,30 +374,74 @@ Uraian
   }
   function renderEssays() {
     $("essayList").innerHTML = essays.length ? essays.map((t, i) => `
+      ${essayQs[i] ? `<div class="keyref" style="margin:0 0 4px 36px">${esc(essayQs[i])}</div>` : ""}
       <div class="item-row"><div class="item-badge">${i + 1}</div>
-        <textarea data-ei="${i}" placeholder="Kunci/pedoman soal ${i + 1}">${esc(t)}</textarea>
+        <textarea data-ei="${i}" placeholder="Kunci/pedoman soal ${i + 1} (opsional)">${esc(t)}</textarea>
         <button class="btn-del" data-edel="${i}">×</button></div>`).join("")
       : `<div class="hint">Klik "+ Tambah" untuk tiap soal uraian.</div>`;
   }
-  function renderKeys() { renderMCGrid(); renderComplex(); renderEssays(); updateWeightTotal(); }
+  function renderBS() {
+    $("bsList").innerHTML = bsKeys.length ? bsKeys.map((b, i) => `
+      <div class="item-row">
+        <input type="number" value="${esc(b.no)}" data-bi="${i}" style="width:70px;text-align:center;font-weight:700" />
+        <button class="bsbtn ${b.ans === "B" ? "on" : ""}" data-bset="${i}" data-v="B">Benar</button>
+        <button class="bsbtn ${b.ans === "S" ? "on" : ""}" data-bset="${i}" data-v="S">Salah</button>
+        <button class="btn-del" data-bdel="${i}">×</button></div>`).join("")
+      : `<div class="hint">Kosongkan jika tidak ada soal Benar/Salah.</div>`;
+  }
+  function renderKeys() { renderMCGrid(); renderComplex(); renderBS(); renderEssays(); updateWeightTotal(); }
 
-  function applyParsed(r) {
-    if (!r.mcKeys.length && !r.complexKeys.length && !r.essays.length) {
-      showToast("Tidak ada nomor + huruf yang terbaca. Coba format: 1. B 2. C"); return;
+  function applyStructure(st) {
+    const oldMc = mcKeys, oldC = complexKeys, oldB = bsKeys, oldE = essays;
+    const nPg = st.pg.length ? Math.max(...st.pg) : 0;
+    mcKeys = Array.from({ length: nPg }, (_, i) => oldMc[i] || "");
+    complexKeys = st.pgk.map((no) => ({ no, ans: (oldC.find((c) => c.no === no) || {}).ans || "" }));
+    bsKeys = st.bs.map((no) => ({ no, ans: (oldB.find((b) => b.no === no) || {}).ans || "" }));
+    essayQs = st.essays;
+    essays = st.essays.map((_, i) => oldE[i] || "");
+    if (bsKeys.length && !(+$("weightBS").value)) { $("weightBS").value = 10; $("weightMC").value = Math.max(0, (+$("weightMC").value || 0) - 10); }
+  }
+  function setComplex(no, ans) { const c = complexKeys.find((x) => x.no === no); if (c) c.ans = ans; else complexKeys.push({ no, ans }); complexKeys.sort((a, b) => a.no - b.no); }
+  function setBS(no, ans) { const b = bsKeys.find((x) => x.no === no); if (b) b.ans = ans; else bsKeys.push({ no, ans }); bsKeys.sort((a, b) => a.no - b.no); }
+  function applyKeys(r) {
+    const cSet = new Set(complexKeys.map((c) => c.no)), bSet = new Set(bsKeys.map((b) => b.no));
+    let n = 0;
+    for (const b of r.bs) if (b.explicit || bSet.has(b.no)) { setBS(b.no, b.val); bSet.add(b.no); n++; }
+    for (const p of r.pairs) {
+      if (bSet.has(p.no)) { if (p.letters.length === 1 && p.letters[0] === "B" && !r.bs.some((b) => b.no === p.no)) { setBS(p.no, "B"); n++; } continue; }
+      if (cSet.has(p.no) || p.mode === "pgk" || p.letters.length > 1) { setComplex(p.no, p.letters.join(", ")); cSet.add(p.no); n++; continue; }
+      while (mcKeys.length < p.no) mcKeys.push("");
+      mcKeys[p.no - 1] = p.letters[0]; n++;
     }
-    if (r.mcKeys.length) mcKeys = r.mcKeys;
-    if (r.complexKeys.length) complexKeys = r.complexKeys;
-    if (r.essays.length) essays = r.essays;
+    if (r.essays.length) r.essays.forEach((e, i) => (essays[i] = e));
+    for (const no of [...cSet, ...bSet]) if (no <= mcKeys.length) mcKeys[no - 1] = "";
+    while (mcKeys.length && !mcKeys[mcKeys.length - 1] && (cSet.has(mcKeys.length) || bSet.has(mcKeys.length))) mcKeys.pop();
+    return n + r.essays.length;
+  }
+  function handleText(text) {
+    const st = KunciParser.structure(text);
+    const msg = [];
+    if (st.isSoal) {
+      applyStructure(st);
+      msg.push(`Soal terbaca: ${mcKeys.length} PG, ${complexKeys.length} PG kompleks, ${bsKeys.length} Benar/Salah, ${essays.length} uraian`);
+      const k = text.search(/kunci\s+jawaban/i);
+      if (k >= 0 && applyKeys(KunciParser.parse(text.slice(k)))) msg.push("kunci di akhir file ikut terisi");
+      else msg.push("sekarang tempel/isi kuncinya");
+    } else {
+      const n = applyKeys(KunciParser.parse(text));
+      if (!n) { showToast("Tidak ada nomor + jawaban yang terbaca. Contoh format: 1. B 2. C"); return; }
+      const kosong = mcKeys.filter((x) => !x).length;
+      msg.push(`Kunci terisi: ${mcKeys.length - kosong}/${mcKeys.length} PG, ${complexKeys.filter((c) => c.ans).length}/${complexKeys.length} kompleks, ${bsKeys.filter((b) => b.ans).length}/${bsKeys.length} B/S`);
+    }
     activeIdx = 0; $("mcCount").value = mcKeys.length;
     renderKeys(); saveConfig(true); refreshPendingScores();
-    const kosong = mcKeys.filter((x) => !x).length;
-    showToast(`Terbaca: ${mcKeys.length} PG${kosong ? ` (${kosong} kosong)` : ""}, ${complexKeys.length} kompleks, ${essays.length} uraian`);
+    showToast(msg.join(" · "));
   }
 
   $("btnParseKeys").onclick = () => {
     const t = $("rawKeysPaste").value.trim();
     if (!t) return showToast("Tempel teks kunci jawabannya dulu");
-    applyParsed(KunciParser.parse(t));
+    handleText(t);
   };
   $("keyFile").onchange = async (e) => {
     const f = e.target.files[0]; e.target.value = "";
@@ -378,17 +449,16 @@ Uraian
     showToast("Membaca file...");
     try {
       const text = await KunciParser.fileToText(f);
-      $("rawKeysPaste").value = text.trim().slice(0, 20000);
-      applyParsed(KunciParser.parse(text));
+      handleText(text);
     } catch (err) { showToast("Gagal membaca file: " + err.message); }
   };
   $("btnResetKeys").onclick = () => {
     if (!confirm("Hapus seluruh kunci jawaban?")) return;
-    mcKeys = Array(35).fill(""); complexKeys = []; essays = []; activeIdx = 0;
+    mcKeys = Array(35).fill(""); complexKeys = []; bsKeys = []; essays = []; essayQs = []; activeIdx = 0;
     $("rawKeysPaste").value = ""; $("mcCount").value = 35;
     renderKeys(); saveConfig(true); showToast("Kunci dihapus");
   };
-  ["weightMC", "weightComplex", "weightEssay"].forEach((id) => ($(id).oninput = () => { updateWeightTotal(); saveConfig(true); refreshPendingScores(); }));
+  ["weightMC", "weightComplex", "weightBS", "weightEssay"].forEach((id) => ($(id).oninput = () => { updateWeightTotal(); saveConfig(true); refreshPendingScores(); }));
   $("mcCount").onchange = () => {
     const n = Math.min(50, Math.max(0, parseInt($("mcCount").value) || 0));
     $("mcCount").value = n;
@@ -412,15 +482,27 @@ Uraian
     complexKeys[i][e.target.dataset.f] = e.target.dataset.f === "no" ? Number(e.target.value) : e.target.value.toUpperCase();
   };
   $("complexList").onclick = (e) => { const i = e.target.dataset.cdel; if (i != null) { complexKeys.splice(+i, 1); renderComplex(); } };
-  $("btnAddEssay").onclick = () => { essays.push(""); renderEssays(); };
-  $("essayList").oninput = (e) => { const i = e.target.dataset.ei; if (i != null) essays[i] = e.target.value; };
-  $("essayList").onclick = (e) => { const i = e.target.dataset.edel; if (i != null) { essays.splice(+i, 1); renderEssays(); } };
+  $("btnAddBS").onclick = () => {
+    const last = Math.max(mcKeys.length, ...complexKeys.map((c) => c.no), ...bsKeys.map((b) => b.no), 0);
+    bsKeys.push({ no: last + 1, ans: "" }); renderBS(); saveConfig(true);
+  };
+  $("bsList").oninput = (e) => { const i = e.target.dataset.bi; if (i != null) { bsKeys[i].no = Number(e.target.value); saveConfig(true); } };
+  $("bsList").onclick = (e) => {
+    const d = e.target.dataset;
+    if (d.bdel != null) { bsKeys.splice(+d.bdel, 1); renderBS(); saveConfig(true); refreshPendingScores(); }
+    if (d.bset != null) { bsKeys[d.bset].ans = d.v; renderBS(); saveConfig(true); refreshPendingScores(); }
+  };
+  $("bsTrue").onchange = $("bsFalse").onchange = () => { bsMap = { t: +$("bsTrue").value, f: +$("bsFalse").value }; saveConfig(true); refreshPendingScores(); };
+  $("btnAddEssay").onclick = () => { essays.push(""); renderEssays(); saveConfig(true); };
+  $("essayList").oninput = (e) => { const i = e.target.dataset.ei; if (i != null) { essays[i] = e.target.value; saveConfig(true); } };
+  $("essayList").onclick = (e) => { const i = e.target.dataset.edel; if (i != null) { essays.splice(+i, 1); essayQs.splice(+i, 1); renderEssays(); saveConfig(true); } };
   $("btnSaveKeys").onclick = () => { saveConfig(false); renderComplex(); refreshPendingScores(); };
 
   // ---------- PENILAIAN ----------
   function score(item) {
     const ans = item.answers || {};
-    const mcRes = mcKeys.map((k, i) => {
+    const special = new Set([...complexKeys.map((c) => c.no), ...bsKeys.map((b) => b.no)]);
+    const mcRes = mcKeys.map((k, i) => ({ k, i })).filter(({ i }) => !special.has(i + 1)).map(({ k, i }) => {
       const sel = ans[i + 1] || [];
       const stu = sel.length ? sel.map((x) => L[x]).join("") : "-";
       return { no: i + 1, key: k, stu, correct: !!k && sel.length === 1 && L[sel[0]] === k, doubt: (item.doubts || []).includes(i + 1) };
@@ -435,6 +517,13 @@ Uraian
       }
       return { no: c.no, key: key.join(", "), stu: sel.join(", ") || "-", score: s, doubt: (item.doubts || []).includes(c.no) };
     });
+    const bsVal = (sel) => sel.length !== 1 ? (sel.length ? "?" : "-") : sel[0] === bsMap.t ? "B" : sel[0] === bsMap.f ? "S" : "?";
+    const bsRes = bsKeys.map((b) => {
+      const stu = bsVal(ans[b.no] || []);
+      return { no: b.no, key: b.ans, stu, correct: !!b.ans && stu === b.ans, doubt: (item.doubts || []).includes(b.no) || stu === "?" };
+    });
+    const keyedBs = bsRes.filter((x) => x.key);
+    const bsScore = keyedBs.length ? (keyedBs.filter((x) => x.correct).length / keyedBs.length) * 100 : 0;
     const esScores = essays.map((_, i) => (item.essayScores || [])[i]);
     const keyedMc = mcRes.filter((x) => x.key);
     const mcScore = keyedMc.length ? (keyedMc.filter((x) => x.correct).length / keyedMc.length) * 100 : 0;
@@ -445,17 +534,18 @@ Uraian
     let aw = 0, sum = 0;
     if (keyedMc.length) { aw += w.mc; sum += mcScore * w.mc; }
     if (compRes.length) { aw += w.comp; sum += compScore * w.comp; }
+    if (keyedBs.length) { aw += w.bs; sum += bsScore * w.bs; }
     if (essays.length) { aw += w.es; sum += esScore * w.es; }
     return {
-      mcRes, compRes, esScores, esDone,
-      mc: Math.round(mcScore), comp: Math.round(compScore), essay: Math.round(esScore),
+      mcRes, compRes, bsRes, esScores, esDone,
+      mc: Math.round(mcScore), comp: Math.round(compScore), bs: keyedBs.length ? Math.round(bsScore) : null, essay: Math.round(esScore),
       final: aw ? Math.round(sum / aw) : 0,
       doubts: (item.doubts || []).length, correctCount: keyedMc.filter((x) => x.correct).length,
     };
   }
 
   // ---------- SCAN ----------
-  const totalTableQ = () => Math.max(mcKeys.length, ...complexKeys.map((c) => c.no), 0);
+  const totalTableQ = () => Math.max(mcKeys.length, ...complexKeys.map((c) => c.no), ...bsKeys.map((b) => b.no), 0);
   $("scanDate").value = todayStr();
   $("scanClass").value = ls.get("kc_last_class", "");
   function rosterKey() { return "kc_roster_" + ($("scanClass").value.trim().toUpperCase() || "_"); }
@@ -559,10 +649,11 @@ Uraian
   $("btnBack").onclick = closeDetail;
   document.querySelectorAll(".shot").forEach((im) => (im.onclick = () => im.classList.toggle("zoom")));
 
+  const breakTxt = (s) => `PG ${s.mc}${complexKeys.length ? ` · Kompleks ${s.comp}` : ""}${s.bs != null ? ` · B/S ${s.bs}` : ""}${essays.length ? ` · Uraian ${s.essay}${s.esDone ? "" : " (belum)"}` : ""}`;
   function renderDetail() {
     const s = score(current);
     $("dFinal").textContent = s.final;
-    $("dBreak").textContent = `PG ${s.mc} · Kompleks ${s.comp} · Uraian ${s.essay}${s.esDone ? "" : " (belum)"}`;
+    $("dBreak").textContent = breakTxt(s);
     $("dMC").innerHTML = s.mcRes.map((x) =>
       `<div class="mc-pill ${x.key ? (x.correct ? "ok" : "no") : ""}${x.doubt ? " doubt" : ""}${pickNo === x.no ? " sel" : ""}" data-no="${x.no}" title="Kunci ${x.key || "-"}">${x.no}:${esc(x.stu)}</div>`).join("") || '<div class="hint">Belum ada kunci PG.</div>';
     $("dComplexCard").style.display = complexKeys.length ? "block" : "none";
@@ -572,12 +663,17 @@ Uraian
         <div class="keyref">Kunci: ${esc(x.key || "-")}</div>
         <div class="quick">${L.split("").map((l, k) => `<button data-cno="${x.no}" data-k="${k}" class="${sel.includes(k) ? "on" : ""}">${l}</button>`).join("")}</div></div>`;
     }).join("");
+    $("dBSCard").style.display = bsKeys.length ? "block" : "none";
+    $("dBS").innerHTML = s.bsRes.map((x) => `<div class="essay-res-card"${x.doubt ? ' style="border-color:var(--amber)"' : ""}>
+        <div class="row" style="justify-content:space-between"><b>No. ${x.no}</b><span class="tag ${x.key ? (x.correct ? "ok" : "no") : ""}">kunci ${x.key === "B" ? "Benar" : x.key === "S" ? "Salah" : "-"}</span></div>
+        <div class="row" style="margin-top:6px"><button class="bsbtn ${x.stu === "B" ? "on" : ""}" data-bsno="${x.no}" data-v="B">Benar</button><button class="bsbtn ${x.stu === "S" ? "on" : ""}" data-bsno="${x.no}" data-v="S">Salah</button></div></div>`).join("");
     $("dEssayCard").style.display = essays.length ? "block" : "none";
     $("dEssay").innerHTML = essays.map((k, i) => {
       const v = current.essayScores[i];
       return `<div class="essay-res-card"><div class="row" style="justify-content:space-between"><b>Soal ${i + 1}</b>
         <input type="number" min="0" max="100" data-es="${i}" value="${v ?? ""}" style="width:84px;text-align:center;font-weight:700" placeholder="0-100"></div>
-        ${k ? `<div class="keyref">Kunci: ${esc(k)}</div>` : ""}
+        ${essayQs[i] ? `<div class="keyref">${esc(essayQs[i])}</div>` : ""}
+        ${k ? `<div class="keyref"><b>Kunci:</b> ${esc(k)}</div>` : ""}
         <div class="quick">${[0, 25, 50, 75, 100].map((q) => `<button data-esq="${i}" data-v="${q}" class="${+v === q && v !== null && v !== "" ? "on" : ""}">${q}</button>`).join("")}</div></div>`;
     }).join("");
   }
@@ -608,12 +704,19 @@ Uraian
     current.doubts = current.doubts.filter((n) => n !== no);
     renderDetail(); persist();
   };
+  $("dBS").onclick = (e) => {
+    const b = e.target.closest("[data-bsno]"); if (!b) return;
+    const no = +b.dataset.bsno;
+    current.answers[no] = [b.dataset.v === "B" ? bsMap.t : bsMap.f];
+    current.doubts = current.doubts.filter((n) => n !== no);
+    renderDetail(); persist();
+  };
   $("dEssay").oninput = (e) => {
     const i = e.target.dataset.es; if (i == null) return;
     const v = e.target.value === "" ? null : Math.min(100, Math.max(0, +e.target.value));
     current.essayScores[i] = v;
     const s = score(current); $("dFinal").textContent = s.final;
-    $("dBreak").textContent = `PG ${s.mc} · Kompleks ${s.comp} · Uraian ${s.essay}${s.esDone ? "" : " (belum)"}`;
+    $("dBreak").textContent = breakTxt(s);
     persist();
   };
   $("dEssay").onclick = (e) => {
@@ -626,7 +729,7 @@ Uraian
     const name = (item.name || "").trim() || `Siswa #${rekapList.length + 1}`;
     rekapList.unshift({
       date: item.date || todayStr(), kelas: item.kelas || "TANPA KELAS", name,
-      mc: s.mc, comp: s.comp, essay: s.essay, final: s.final,
+      mc: s.mc, comp: s.comp, bs: s.bs, essay: s.essay, final: s.final,
       jawaban: s.mcRes.map((x) => x.stu).join(" "),
     });
   }
@@ -679,8 +782,8 @@ Uraian
     f.forEach((r, idx) => { const k = `${r.kelas} • ${r.date}`; (groups[k] = groups[k] || []).push(r); });
     $("rekapGrouped").innerHTML = Object.entries(groups).map(([t, items]) => `
       <div class="group-header"><span>${esc(t)}</span><span>${items.length} siswa</span></div>
-      <table><thead><tr><th>Nama</th><th>PG</th><th>Kmp</th><th>Urai</th><th>Akhir</th><th></th></tr></thead><tbody>
-      ${items.sort((a, b) => a.name.localeCompare(b.name)).map((r) => `<tr><td><strong>${esc(r.name)}</strong></td><td>${r.mc}</td><td>${r.comp}</td><td>${r.essay}</td><td><strong style="color:var(--green)">${r.final}</strong></td><td><button class="btn-del" style="height:30px" data-rdel="${rekapList.indexOf(r)}">×</button></td></tr>`).join("")}
+      <table><thead><tr><th>Nama</th><th>PG</th><th>Kmp</th><th>B/S</th><th>Urai</th><th>Akhir</th><th></th></tr></thead><tbody>
+      ${items.sort((a, b) => a.name.localeCompare(b.name)).map((r) => `<tr><td><strong>${esc(r.name)}</strong></td><td>${r.mc}</td><td>${r.comp}</td><td>${r.bs ?? "-"}</td><td>${r.essay}</td><td><strong style="color:var(--green)">${r.final}</strong></td><td><button class="btn-del" style="height:30px" data-rdel="${rekapList.indexOf(r)}">×</button></td></tr>`).join("")}
       </tbody></table>`).join("");
   }
   $("filterClass").onchange = renderRekap; $("filterDate").onchange = renderRekap;
@@ -691,9 +794,9 @@ Uraian
   };
   $("btnCSV").onclick = () => {
     const f = filtered(); if (!f.length) return showToast("Rekap masih kosong");
-    const rows = [["Tanggal", "Kelas", "Nama Siswa", "PG Tunggal", "PG Kompleks", "Uraian", "Nilai Akhir", "Jawaban PG"]];
+    const rows = [["Tanggal", "Kelas", "Nama Siswa", "PG Tunggal", "PG Kompleks", "Benar/Salah", "Uraian", "Nilai Akhir", "Jawaban PG"]];
     [...f].sort((a, b) => a.kelas.localeCompare(b.kelas) || a.name.localeCompare(b.name))
-      .forEach((r) => rows.push([r.date, r.kelas, r.name, r.mc, r.comp, r.essay, r.final, r.jawaban || ""]));
+      .forEach((r) => rows.push([r.date, r.kelas, r.name, r.mc, r.comp, r.bs ?? "", r.essay, r.final, r.jawaban || ""]));
     const csv = "﻿sep=;\n" + rows.map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(";")).join("\n");
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8;" }));
