@@ -11,7 +11,7 @@
  */
 window.KoreksiOMR = (function () {
   const LETTERS = ["A", "B", "C", "D", "E"];
-  const GRID_MIN = 0.1;
+  const GRID_MIN = 0.05;
 
   function toCanvas(img, maxSide) {
     const sc = Math.min(1, maxSide / Math.max(img.width, img.height));
@@ -115,7 +115,53 @@ window.KoreksiOMR = (function () {
   }
   const mapH = (H, x, y) => { const d = H[6] * x + H[7] * y + H[8]; return [(H[0] * x + H[1] * y + H[2]) / d, (H[3] * x + H[4] * y + H[5]) / d]; };
 
+  // pojok blok: garis tepi atas/bawah/kiri/kanan dicocokkan (RANSAC) lalu dipotongkan.
+  // Lebih tahan terhadap coretan yang menempel di tepi tabel dibanding titik ekstrem.
+  function fitLine(pts, tol) {
+    // garis berbentuk v = a*u + b (u = sumbu sepanjang tepi)
+    if (pts.length < 10) return null;
+    let best = null, bestN = -1;
+    let seed = 12345;
+    const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    for (let it = 0; it < 150; it++) {
+      const p = pts[Math.floor(rnd() * pts.length)], q = pts[Math.floor(rnd() * pts.length)];
+      if (Math.abs(q[0] - p[0]) < pts.length * 0.15) continue;
+      const a = (q[1] - p[1]) / (q[0] - p[0]), b = p[1] - a * p[0];
+      let n = 0;
+      for (const r of pts) if (Math.abs(a * r[0] + b - r[1]) <= tol) n++;
+      if (n > bestN) { bestN = n; best = [a, b]; }
+    }
+    if (!best) return null;
+    // kuadrat terkecil pada inlier
+    let su = 0, sv = 0, suu = 0, suv = 0, n = 0;
+    for (const r of pts) if (Math.abs(best[0] * r[0] + best[1] - r[1]) <= tol) { su += r[0]; sv += r[1]; suu += r[0] * r[0]; suv += r[0] * r[1]; n++; }
+    const den = n * suu - su * su;
+    if (n < 5 || Math.abs(den) < 1e-9) return best;
+    const a = (n * suv - su * sv) / den;
+    return [a, (sv - a * su) / n];
+  }
   function corners(comp, w) {
+    const { x0, y0, x1, y1 } = comp;
+    const bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+    const top = new Int32Array(bw).fill(1e9), bot = new Int32Array(bw).fill(-1);
+    const left = new Int32Array(bh).fill(1e9), right = new Int32Array(bh).fill(-1);
+    for (const i of comp.pix) {
+      const x = i % w, y = (i - x) / w;
+      const cx = x - x0, cy = y - y0;
+      if (y < top[cx]) top[cx] = y; if (y > bot[cx]) bot[cx] = y;
+      if (x < left[cy]) left[cy] = x; if (x > right[cy]) right[cy] = x;
+    }
+    const tol = Math.max(2, Math.min(bw, bh) * 0.012);
+    const H = [], B = [], Lf = [], R = [];
+    for (let cx = Math.floor(bw * 0.05); cx < bw * 0.95; cx++) { if (top[cx] < 1e9) H.push([x0 + cx, top[cx]]); if (bot[cx] >= 0) B.push([x0 + cx, bot[cx]]); }
+    for (let cy = Math.floor(bh * 0.05); cy < bh * 0.95; cy++) { if (left[cy] < 1e9) Lf.push([y0 + cy, left[cy]]); if (right[cy] >= 0) R.push([y0 + cy, right[cy]]); }
+    const lt = fitLine(H, tol), lb = fitLine(B, tol), ll = fitLine(Lf, tol), lr = fitLine(R, tol);
+    if (!lt || !lb || !ll || !lr) return extremeCorners(comp, w);
+    // titik potong: y = a*x + b (horizontal) dan x = c*y + d (vertikal)
+    const cross = (hz, vt) => { const [a, b] = hz, [c, d] = vt; const y = (a * d + b) / (1 - a * c); return [c * y + d, y]; };
+    return [cross(lt, ll), cross(lt, lr), cross(lb, lr), cross(lb, ll)];
+  }
+  function extremeCorners(comp, w) {
     let tl, tr, br, bl, a = Infinity, b = -Infinity, c = -Infinity, d = Infinity;
     for (const i of comp.pix) {
       const x = i % w, y = (i - x) / w;
@@ -210,6 +256,15 @@ window.KoreksiOMR = (function () {
       }
       cells.push(row);
     }
+    if (window.__OMR_DEBUG) {
+      const c = document.createElement("canvas"); c.width = W; c.height = H;
+      const id = c.getContext("2d").createImageData(W, H);
+      for (let i = 0; i < W * H; i++) { const v = bin[i] ? 0 : 255; id.data[i * 4] = id.data[i * 4 + 1] = id.data[i * 4 + 2] = v; id.data[i * 4 + 3] = 255; }
+      for (const y of hl) for (let x = 0; x < W; x++) { const j = (y * W + x) * 4; id.data[j] = 255; id.data[j + 1] = 0; id.data[j + 2] = 0; }
+      for (const x of vl5) for (let y = 0; y < H; y++) { const j = (y * W + x) * 4; id.data[j] = 0; id.data[j + 1] = 0; id.data[j + 2] = 255; }
+      c.getContext("2d").putImageData(id, 0, 0);
+      (window.__WARPS = window.__WARPS || []).push(c.toDataURL());
+    }
     return { quad, rows, W, H, Hm: wp.H, cells, hl, vl5, im, gridScore, comp };
   }
 
@@ -278,7 +333,7 @@ window.KoreksiOMR = (function () {
     blocks.forEach((b) => { b.start = start; start += b.rows; });
 
     // garis dasar tinta huruf cetak per kolom (persentil 30 di tiap blok)
-    const answers = [];
+    const rowsF = [];
     for (const b of blocks) {
       const base = [0, 1, 2, 3, 4].map((k) => {
         const v = b.cells.map((r) => r[k].ink).sort((x, y) => x - y);
@@ -287,10 +342,13 @@ window.KoreksiOMR = (function () {
       b.cells.forEach((row, r) => {
         const no = b.start + r;
         if (no > total) return;
-        const fills = row.map((c, k) => Math.max(0, c.ink - base[k]));
-        answers.push({ no, ...decide(fills, multi.has(no)), fills: fills.map((f) => +f.toFixed(3)) });
+        rowsF.push({ no, fills: row.map((c, k) => Math.max(0, c.ink - base[k])) });
       });
     }
+    // tebal tanda X "biasa" di lembar ini (median dari baris yang jelas terisi)
+    const maxes = rowsF.map((r) => Math.max(...r.fills)).filter((m) => m >= 0.08).sort((a, b) => a - b);
+    const T = maxes.length >= 3 ? maxes[Math.floor(maxes.length / 2)] : 0.17;
+    const answers = rowsF.map((r) => ({ no: r.no, ...decide(r.fills, multi.has(r.no), T), fills: r.fills.map((f) => +f.toFixed(3)) }));
 
     // gambar bukti (kotak hijau = terbaca dipilih, kuning = ragu)
     ctx.lineWidth = Math.max(2, w / 500);
@@ -332,14 +390,35 @@ window.KoreksiOMR = (function () {
     };
   }
 
-  function decide(fills, isMulti) {
-    const MARK = 0.12, LOW = 0.06;
-    const sel = [], unsure = [];
-    fills.forEach((f, k) => { if (f >= MARK) sel.push(k); else if (f >= LOW) unsure.push(k); });
-    if (isMulti) return { sel, doubt: unsure.length > 0 };
-    if (sel.length === 1 && !unsure.length) return { sel, doubt: false };
-    if (!sel.length && !unsure.length) return { sel: [], doubt: false };
-    const pool = sel.length ? sel : unsure;
+  /**
+   * T = tebal X biasa di lembar ini.
+   * - kotak dengan tinta >= 0.5T dianggap disilang
+   * - kotak dengan tinta jauh lebih tebal (>= 1.7T) dan ada X lain di baris itu = coretan ralat (dibatalkan)
+   */
+  function decide(fills, isMulti, T) {
+    const ON = Math.max(0.05, 0.5 * T), WEAK = Math.max(0.035, 0.3 * T), HEAVY = 1.7 * T;
+    const idx = [0, 1, 2, 3, 4].slice(0, fills.length);
+    const on = idx.filter((k) => fills[k] >= ON);
+    const weak = idx.filter((k) => fills[k] >= WEAK && fills[k] < ON);
+    if (isMulti) {
+      const heavy = on.filter((k) => fills[k] >= HEAVY);
+      const keep = on.length > 1 ? on.filter((k) => !heavy.includes(k)) : on;
+      return { sel: keep, doubt: weak.length > 0 || heavy.length > 0 };
+    }
+    if (on.length === 0) {
+      if (!weak.length) return { sel: [], doubt: false };
+      const k = weak.reduce((a, b) => (fills[b] > fills[a] ? b : a));
+      return { sel: [k], doubt: true };
+    }
+    if (on.length === 1) {
+      const k = on[0];
+      const second = Math.max(0, ...idx.filter((j) => j !== k).map((j) => fills[j]));
+      return { sel: [k], doubt: second >= Math.max(WEAK, 0.55 * fills[k]) };
+    }
+    // lebih dari satu kotak disilang: buang coretan ralat yang tebal
+    const normal = on.filter((k) => fills[k] < HEAVY);
+    if (normal.length === 1) return { sel: normal, doubt: false, ralat: true };
+    const pool = normal.length ? normal : on;
     const k = pool.reduce((a, b) => (fills[b] > fills[a] ? b : a));
     return { sel: [k], doubt: true };
   }
